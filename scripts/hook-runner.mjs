@@ -149,12 +149,34 @@ export function extractTranscriptMessages(transcriptPath, fromOffset = 0) {
         continue
       }
       if (!entry || typeof entry !== 'object') continue
-      const role = String(entry.role || entry.type || '').toLowerCase()
-      const content = extractText(
+      const rawType = String(entry.type || '').toUpperCase()
+      const rawRole = String(entry.role || '').toLowerCase()
+      const rawSource = String(entry.source || '').toUpperCase()
+
+      // Skip Antigravity tool output / generic / system steps
+      if (rawType === 'GENERIC' || rawType === 'SYSTEM_MESSAGE') continue
+
+      let role = ''
+      if (rawType === 'USER_INPUT' || rawRole === 'user' || rawRole === 'human' || rawRole === 'user_input') {
+        if (rawSource && rawSource !== 'USER_EXPLICIT') continue
+        role = 'user'
+      } else if (rawType === 'PLANNER_RESPONSE' || rawRole === 'assistant' || rawRole === 'model') {
+        role = 'assistant'
+      } else {
+        continue
+      }
+
+      let content = extractText(
         entry.content ?? entry.text ?? entry.message ?? entry.userInput ?? entry.response,
       )
       if (!content) continue
       if (content.startsWith('[External ZMemory Index')) continue
+      if (role === 'user') {
+        if (/<SYSTEM_MESSAGE>/i.test(content) && !/<USER_REQUEST>/i.test(content)) continue
+        const reqMatch = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i)
+        if (reqMatch) content = reqMatch[1].trim()
+      }
+      if (!content) continue
       messages.push({ role, content })
     }
 

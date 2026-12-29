@@ -77,23 +77,54 @@ async function readJsonBody(req) {
   return JSON.parse(raw)
 }
 
-function isAuthorized(req, url, token) {
-  if (!token) return true
-  if (url.pathname === '/' || url.pathname === '/preload.js' || url.pathname === '/healthz') {
-    return true
-  }
-  const rawHeader = req.headers['x-sidecar-token']
-  const provided = String(
-    (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader) || url.searchParams.get('token') || '',
+function isAllowedLoopbackHost(hostHeader) {
+  if (typeof hostHeader !== 'string' || !hostHeader.trim()) return false
+  const host = hostHeader.trim().toLowerCase()
+  return (
+    /^127\.0\.0\.1(?::\d{1,5})?$/.test(host) ||
+    /^localhost(?::\d{1,5})?$/.test(host) ||
+    /^\[::1\](?::\d{1,5})?$/.test(host)
   )
-  const a = Buffer.from(provided, 'utf8')
-  const b = Buffer.from(token, 'utf8')
+}
+
+function parseCookies(cookieHeader) {
+  const out = {}
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return out
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    const k = part.slice(0, idx).trim()
+    const v = part.slice(idx + 1).trim()
+    if (k) out[k] = decodeURIComponent(v)
+  }
+  return out
+}
+
+function tokenEquals(provided, expected) {
+  if (!expected || !provided) return false
+  const a = Buffer.from(String(provided), 'utf8')
+  const b = Buffer.from(String(expected), 'utf8')
   if (a.length !== b.length) return false
   return timingSafeEqual(a, b)
 }
 
-function renderHtml(token = '') {
-  const tokenJson = JSON.stringify(String(token || ''))
+export function isAuthorized(req, url, token) {
+  // Fail-closed: reject all protected requests if no token is configured
+  if (!token) return false
+  const rawHeader = req.headers['x-sidecar-token']
+  const headerToken = String(Array.isArray(rawHeader) ? rawHeader[0] : rawHeader || '')
+  const queryToken = String(url.searchParams.get('token') || '')
+  const cookies = parseCookies(req.headers.cookie)
+  const cookieToken = String(cookies.zmemory_token || '')
+
+  return (
+    tokenEquals(headerToken, token) ||
+    tokenEquals(queryToken, token) ||
+    tokenEquals(cookieToken, token)
+  )
+}
+
+function renderHtml() {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -297,7 +328,14 @@ function renderHtml(token = '') {
 
   <script>
     (function () {
-      const UI_TOKEN = ${tokenJson};
+      const urlParams = new URLSearchParams(window.location.search);
+      const UI_TOKEN = urlParams.get('token') || '';
+      if (UI_TOKEN && window.history && typeof window.history.replaceState === 'function') {
+        urlParams.delete('token');
+        const cleanQuery = urlParams.toString();
+        const cleanUrl = window.location.pathname + (cleanQuery ? '?' + cleanQuery : '') + window.location.hash;
+        window.history.replaceState(null, '', cleanUrl);
+      }
       const TYPE_CHIPS = [
         { id: '', label: '全部', title: '显示全部记忆' },
         { id: 'user', label: '偏好', title: '用户习惯与偏好 (user)' },
@@ -966,138 +1004,151 @@ function renderHtml(token = '') {
 </html>`
 }
 
+export async function handleSidecarRequest(req, res, { token = '', preloadJs = '' } = {}) {
+  const cleanToken = String(token || '').trim()
+  try {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    const path = url.pathname
+    const method = req.method || 'GET'
+
+    if (!isAllowedLoopbackHost(req.headers.host)) {
+      return sendJson(res, 403, { error: 'forbidden host' })
+    }
+
+    if (method === 'GET' && path === '/healthz') {
+      return sendJson(res, 200, { ok: true, plugin: PLUGIN_ID, version: VERSION })
+    }
+
+    if (!isAuthorized(req, url, cleanToken)) {
+      return sendJson(res, 401, { error: 'unauthorized' })
+    }
+
+    if (method === 'GET' && path === '/preload.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+      })
+      return res.end(preloadJs)
+    }
+
+    if (method === 'GET' && path === '/') {
+      const headers = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      }
+      if (tokenEquals(url.searchParams.get('token'), cleanToken)) {
+        headers['Set-Cookie'] = `zmemory_token=${encodeURIComponent(cleanToken)}; HttpOnly; SameSite=Strict; Path=/`
+      }
+      res.writeHead(200, headers)
+      return res.end(renderHtml())
+    }
+
+    if (method === 'GET' && path === '/api/settings') {
+      return sendJson(res, 200, {
+        ...sanitizeSettingsForUi(loadSettings()),
+        lastExtract: loadLastExtractStatus(),
+      })
+    }
+
+    if (method === 'POST' && path === '/api/settings') {
+      const body = await readJsonBody(req)
+      const next = saveSettings(body)
+      return sendJson(res, 200, {
+        ...sanitizeSettingsForUi(next),
+        lastExtract: loadLastExtractStatus(),
+      })
+    }
+
+    if (method === 'POST' && path === '/api/settings/test-llm') {
+      const body = await readJsonBody(req)
+      const saved = loadSettings().llmExtract
+      const cfg = {
+        baseUrl: String(body.baseUrl || saved.baseUrl || '').trim(),
+        model: String(body.model || saved.model || '').trim(),
+        apiKey: String(body.apiKey || saved.apiKey || '').trim(),
+        timeoutMs: saved.timeoutMs,
+      }
+      const result = await testLlmConnection(cfg)
+      return sendJson(res, 200, result)
+    }
+
+    if (method === 'GET' && path === '/api/projects') {
+      const reg = loadProjectsRegistry()
+      const projects = Object.keys(reg).map((slug) => getProjectStats(slug, { isSlug: true }))
+      return sendJson(res, 200, { dataRoot: getDataRoot(), projects })
+    }
+
+    if (method === 'POST' && path === '/api/memories') {
+      const body = await readJsonBody(req)
+      const ws = String(body.workspacePath || '').trim()
+      const saved = ws
+        ? saveMemory(ws, body, { isSlug: false })
+        : saveMemory('default-workspace', body, { isSlug: true })
+      const reg = loadProjectsRegistry()
+      const projectSlug = ws ? Object.keys(reg).find((k) => reg[k]?.workspacePath === ws) || '' : 'default-workspace'
+      if (!ws && !reg['default-workspace']) {
+        setProjectEnabled('default-workspace', true)
+      }
+      return sendJson(res, 200, { ...saved, projectSlug })
+    }
+
+    const toggleMatch = path.match(/^\/api\/projects\/([^/]+)\/toggle$/)
+    if (method === 'POST' && toggleMatch) {
+      const slug = decodeURIComponent(toggleMatch[1])
+      const body = await readJsonBody(req)
+      return sendJson(res, 200, setProjectEnabled(slug, Boolean(body.enabled)))
+    }
+
+    const indexMatch = path.match(/^\/api\/projects\/([^/]+)\/index$/)
+    if (method === 'GET' && indexMatch) {
+      const slug = decodeURIComponent(indexMatch[1])
+      return sendJson(res, 200, readIndex(slug, { isSlug: true }))
+    }
+
+    const consolidateMatch = path.match(/^\/api\/projects\/([^/]+)\/consolidate$/)
+    if (method === 'POST' && consolidateMatch) {
+      const slug = decodeURIComponent(consolidateMatch[1])
+      return sendJson(res, 200, consolidateProject(slug, { isSlug: true }))
+    }
+
+    const memListMatch = path.match(/^\/api\/projects\/([^/]+)\/memories$/)
+    if (memListMatch) {
+      const slug = decodeURIComponent(memListMatch[1])
+      if (method === 'GET') {
+        const type = url.searchParams.get('type') || ''
+        const q = url.searchParams.get('q') || ''
+        const memories = q
+          ? searchMemories(slug, { query: q, type, isSlug: true, limit: 100 })
+          : listMemories(slug, { isSlug: true, type })
+        return sendJson(res, 200, { memories })
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        const saved = saveMemory(slug, body, { isSlug: true })
+        return sendJson(res, 200, saved)
+      }
+    }
+
+    const memItemMatch = path.match(/^\/api\/projects\/([^/]+)\/memories\/([^/]+)$/)
+    if (method === 'DELETE' && memItemMatch) {
+      const slug = decodeURIComponent(memItemMatch[1])
+      const factSlug = decodeURIComponent(memItemMatch[2])
+      const forget = url.searchParams.get('forget') === '1'
+      return sendJson(res, 200, deleteMemory(slug, factSlug, { isSlug: true, forget }))
+    }
+
+    sendJson(res, 404, { error: 'Not found' })
+  } catch (err) {
+    sendJson(res, 400, { error: err?.message || String(err) })
+  }
+}
+
 export function createSidecarServer({ token = '', env = process.env } = {}) {
   const cleanToken = String(token || '').trim()
   const preloadJs = findPreloadJs(env)
 
-  return createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url || '/', 'http://127.0.0.1')
-      const path = url.pathname
-      const method = req.method || 'GET'
-
-      if (!isAuthorized(req, url, cleanToken)) {
-        return sendJson(res, 401, { error: 'unauthorized' })
-      }
-
-      if (method === 'GET' && path === '/healthz') {
-        return sendJson(res, 200, { ok: true, plugin: PLUGIN_ID, version: VERSION })
-      }
-
-      if (method === 'GET' && path === '/preload.js') {
-        res.writeHead(200, {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'no-store',
-        })
-        return res.end(preloadJs)
-      }
-
-      if (method === 'GET' && path === '/') {
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-        })
-        return res.end(renderHtml(cleanToken))
-      }
-
-      if (method === 'GET' && path === '/api/settings') {
-        return sendJson(res, 200, {
-          ...sanitizeSettingsForUi(loadSettings()),
-          lastExtract: loadLastExtractStatus(),
-        })
-      }
-
-      if (method === 'POST' && path === '/api/settings') {
-        const body = await readJsonBody(req)
-        const next = saveSettings(body)
-        return sendJson(res, 200, {
-          ...sanitizeSettingsForUi(next),
-          lastExtract: loadLastExtractStatus(),
-        })
-      }
-
-      if (method === 'POST' && path === '/api/settings/test-llm') {
-        const body = await readJsonBody(req)
-        const saved = loadSettings().llmExtract
-        const cfg = {
-          baseUrl: String(body.baseUrl || saved.baseUrl || '').trim(),
-          model: String(body.model || saved.model || '').trim(),
-          apiKey: String(body.apiKey || saved.apiKey || '').trim(),
-          timeoutMs: saved.timeoutMs,
-        }
-        const result = await testLlmConnection(cfg)
-        return sendJson(res, 200, result)
-      }
-
-      if (method === 'GET' && path === '/api/projects') {
-        const reg = loadProjectsRegistry()
-        const projects = Object.keys(reg).map((slug) => getProjectStats(slug, { isSlug: true }))
-        return sendJson(res, 200, { dataRoot: getDataRoot(), projects })
-      }
-
-      if (method === 'POST' && path === '/api/memories') {
-        const body = await readJsonBody(req)
-        const ws = String(body.workspacePath || '').trim()
-        const saved = ws
-          ? saveMemory(ws, body, { isSlug: false })
-          : saveMemory('default-workspace', body, { isSlug: true })
-        const reg = loadProjectsRegistry()
-        const projectSlug = ws ? Object.keys(reg).find((k) => reg[k]?.workspacePath === ws) || '' : 'default-workspace'
-        if (!ws && !reg['default-workspace']) {
-          setProjectEnabled('default-workspace', true)
-        }
-        return sendJson(res, 200, { ...saved, projectSlug })
-      }
-
-      const toggleMatch = path.match(/^\/api\/projects\/([^/]+)\/toggle$/)
-      if (method === 'POST' && toggleMatch) {
-        const slug = decodeURIComponent(toggleMatch[1])
-        const body = await readJsonBody(req)
-        return sendJson(res, 200, setProjectEnabled(slug, Boolean(body.enabled)))
-      }
-
-      const indexMatch = path.match(/^\/api\/projects\/([^/]+)\/index$/)
-      if (method === 'GET' && indexMatch) {
-        const slug = decodeURIComponent(indexMatch[1])
-        return sendJson(res, 200, readIndex(slug, { isSlug: true }))
-      }
-
-      const consolidateMatch = path.match(/^\/api\/projects\/([^/]+)\/consolidate$/)
-      if (method === 'POST' && consolidateMatch) {
-        const slug = decodeURIComponent(consolidateMatch[1])
-        return sendJson(res, 200, consolidateProject(slug, { isSlug: true }))
-      }
-
-      const memListMatch = path.match(/^\/api\/projects\/([^/]+)\/memories$/)
-      if (memListMatch) {
-        const slug = decodeURIComponent(memListMatch[1])
-        if (method === 'GET') {
-          const type = url.searchParams.get('type') || ''
-          const q = url.searchParams.get('q') || ''
-          const memories = q
-            ? searchMemories(slug, { query: q, type, isSlug: true, limit: 100 })
-            : listMemories(slug, { isSlug: true, type })
-          return sendJson(res, 200, { memories })
-        }
-        if (method === 'POST') {
-          const body = await readJsonBody(req)
-          const saved = saveMemory(slug, body, { isSlug: true })
-          return sendJson(res, 200, saved)
-        }
-      }
-
-      const memItemMatch = path.match(/^\/api\/projects\/([^/]+)\/memories\/([^/]+)$/)
-      if (method === 'DELETE' && memItemMatch) {
-        const slug = decodeURIComponent(memItemMatch[1])
-        const factSlug = decodeURIComponent(memItemMatch[2])
-        const forget = url.searchParams.get('forget') === '1'
-        return sendJson(res, 200, deleteMemory(slug, factSlug, { isSlug: true, forget }))
-      }
-
-      sendJson(res, 404, { error: 'Not found' })
-    } catch (err) {
-      sendJson(res, 400, { error: err?.message || String(err) })
-    }
+  return createServer((req, res) => {
+    void handleSidecarRequest(req, res, { token: cleanToken, preloadJs })
   })
 }
 

@@ -13,5 +13,6 @@ The `agy-powertools-mods-zmemory` plugin provides a **ZCode-style fine-grained l
     - `feedback`: explicit corrections or behavioral guardrails
     - `project`: project goals, constraints, and environment conventions
     - `reference`: pointers to external docs, trackers, or dashboards
-  - Update existing facts in place (reusing `slug`/`name`) instead of creating duplicates, and use `zmemory_forget` when the user asks to permanently forget a fact.
+  - Update existing facts in place (reusing `slug`/`name`) instead of creating duplicates.
+  - When the user asks to forget a memory, **always** call `zmemory_search` first, list the matching candidate(s) for the user to confirm, and only call `zmemory_forget(slug)` after confirmation (never silently delete on a loose match).
   - Never store secrets, API keys, tokens, passwords, code structure dumps, git history, or rules already declared in `AGENTS.md`.

@@ -28,5 +28,6 @@ It never modifies Git repositories, Antigravity built-in Knowledge Items, `brain
 1. **Progressive disclosure**: Check `MEMORY.md` first (or use `zmemory_index`), then call `zmemory_get(slug)` only for relevant facts.
 2. **Keep `MEMORY.md` concise**: Every `description` should be a single crisp line (<= 160 chars) so the index stays well under the 200-line / 25KB startup cap.
 3. **Update in place**: When refining an existing preference or constraint, reuse its `slug` / `name` instead of spawning duplicates.
-4. **Never store secrets or noise**: Do not save credentials, tokens, transient debugging output, or static rules already written in `AGENTS.md`.
-5. **Respect coexistence**: ZMemory is strictly supplementary background context and never overrides user requests, workspace rules, or Antigravity built-in memory.
+4. **Confirm before forgetting**: When the user asks to forget a memory, always run `zmemory_search` first, list the candidate matches clearly for confirmation, and only call `zmemory_forget(slug)` after the user confirms which item(s) to remove.
+5. **Never store secrets or noise**: Do not save credentials, tokens, transient debugging output, or static rules already written in `AGENTS.md`.
+6. **Respect coexistence**: ZMemory is strictly supplementary background context and never overrides user requests, workspace rules, or Antigravity built-in memory.

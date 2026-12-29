@@ -28,7 +28,7 @@ cd Agy-zmemory; .\install.ps1
 
 ### 2. 最简使用
 
-- **直接对话**：在任意项目中对 Agent 说“记住：这个项目统一使用 pnpm”或“忘掉 pnpm”，会话结束后自动沉淀或永久遗忘。
+- **直接对话**：在任意项目中对 Agent 说“记住：这个项目统一使用 pnpm”，会话结束后自动沉淀；说“忘掉 pnpm”时，Agent 会先列出匹配候选条目请你确认，再精准永久遗忘（防止误删）。
 - **侧栏可视化管理**：打开右侧 **ZMemory** 面板——单行列表即 `MEMORY.md` 索引，点击展开查看/编辑/删除/永久遗忘，点 `+` 手动添加，点 `MEMORY.md` 看原文，点 `整理` 去重重建索引。
 - **按需开启后台 LLM 提取（可选）**：点面板右上角 `⚙`，开启 **后台 LLM 提取 (ZCode v4)** 并填写任意 OpenAI 兼容端点，即可在每轮对话后异步提炼隐式架构约束并清理过时记忆（未配置时默认使用零配置本地提取）。
 
@@ -90,7 +90,7 @@ Then open Antigravity **Plugins** in the left sidebar and enable **ZMemory for A
 
 ### 2. Quick Usage
 
-- **Just chat**: Tell the agent *"Remember: this repo uses pnpm"* or *"Forget pnpm"* — facts are extracted or tombstoned automatically after the turn.
+- **Just chat**: Tell the agent *"Remember: this repo uses pnpm"* to persist automatically after the turn; when you ask to forget a memory, the agent lists matching candidates for confirmation before calling `zmemory_forget` (preventing accidental deletion).
 - **Minimalist Sidecar UI**: Open the **ZMemory** auxiliary pane — each 1-line row mirrors `MEMORY.md`; click a row to expand/edit/delete/forget, click `+` to add, `MEMORY.md` to view raw index, or `Consolidate` to deduplicate and rebuild.
 - **Optional Async LLM Extraction**: Click `⚙` in the top-right corner, enable **Background LLM Extraction (ZCode v4)**, and enter any OpenAI-compatible endpoint to extract implicit architectural decisions and prune stale facts asynchronously without blocking turns (zero-config local heuristic extraction is used by default).
 

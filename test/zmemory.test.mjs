@@ -22,6 +22,7 @@ const { extractFromMessages } = await import('../lib/extractor.mjs')
 const { runLlmExtraction } = await import('../lib/llm-extractor.mjs')
 const { processHookEvent } = await import('../scripts/hook-runner.mjs')
 const { handleJsonRpcMessage, TOOLS } = await import('../scripts/mcp-server.mjs')
+const { handleSidecarRequest } = await import('../sidecars/zmemory/main.mjs')
 
 const repoA = join(tempRoot, 'repo-alpha')
 const repoB = join(tempRoot, 'repo-beta')
@@ -152,18 +153,24 @@ describe('ZCode fine-grained Markdown store', () => {
 })
 
 describe('Background extractor', () => {
-  it('extracts remember, feedback, and forget intents from user turns', () => {
+  it('extracts remember and feedback intents from USER_INPUT, and never blind-deletes on forget', () => {
     const res1 = extractFromMessages(repoA, [
-      { role: 'user', content: '记住：这个项目必须兼容 Node 20 并且使用 pnpm' },
+      {
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\n记住：这个项目必须兼容 Node 20 并且使用 pnpm\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nTime: 2026\n</ADDITIONAL_METADATA>',
+      },
       { role: 'user', content: '以后不要顺手修改无关文件的 lint 报错' },
     ])
     assert.equal(res1.saved.length, 2)
     assert.equal(searchMemories(repoA, { query: 'pnpm' }).length, 1)
     assert.equal(searchMemories(repoA, { type: 'feedback' }).length, 1)
 
-    const res2 = extractFromMessages(repoA, [{ role: 'user', content: '忘掉 pnpm' }])
-    assert.equal(res2.forgotten.length, 1)
-    assert.equal(searchMemories(repoA, { query: 'pnpm' }).length, 0)
+    // Forget intent must NOT silently delete; it only records candidates for interactive confirmation
+    const res2 = extractFromMessages(repoA, [{ type: 'USER_INPUT', content: '忘掉 pnpm' }])
+    assert.equal(res2.forgotten.length, 0)
+    assert.equal(res2.pendingForgets.length, 1)
+    assert.equal(res2.pendingForgets[0].candidates.length, 1)
+    assert.equal(searchMemories(repoA, { query: 'pnpm' }).length, 1)
   })
 })
 
@@ -234,14 +241,42 @@ describe('Antigravity lifecycle hooks (SessionStart, PreInvocation, Stop)', () =
     assert.match(delta.injectSteps[0].systemMessage.systemMessage, /strict-esm/)
   })
 
-  it('incrementally reads transcript.jsonl on Stop and never blocks loop', () => {
+  it('incrementally reads real Antigravity USER_INPUT transcript.jsonl on Stop and never blocks loop', () => {
     const artifactDir = join(tempRoot, 'artifacts-conv-2')
     const transcript = join(tempRoot, 'transcript.jsonl')
-    writeFileSync(
-      transcript,
-      `${JSON.stringify({ role: 'user', content: '记住：这个仓库统一使用 vitest 跑单测' })}\n`,
-      'utf8',
-    )
+    const lines = [
+      JSON.stringify({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: '2026-12-29T12:43:25Z',
+        content:
+          '<USER_REQUEST>\n记住：这个仓库统一使用 vitest 跑单测\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-29T20:43:25+08:00.\n</ADDITIONAL_METADATA>',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: '好的，后续测试统一用 vitest。',
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: '记住：这是工具输出噪音，不应被当成用户输入保存',
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: 'SYSTEM',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        content: '<SYSTEM_MESSAGE>\n记住：系统消息也不应被当成用户输入保存\n</SYSTEM_MESSAGE>',
+      }),
+    ]
+    writeFileSync(transcript, `${lines.join('\n')}\n`, 'utf8')
 
     const out = processHookEvent('Stop', {
       cwd: repoA,
@@ -250,7 +285,10 @@ describe('Antigravity lifecycle hooks (SessionStart, PreInvocation, Stop)', () =
       terminationReason: 'NO_TOOL_CALL',
     })
     assert.deepEqual(out, {})
-    assert.equal(searchMemories(repoA, { query: 'vitest' }).length, 1)
+    const hits = searchMemories(repoA, { query: 'vitest' })
+    assert.equal(hits.length, 1)
+    assert.equal(listMemories(repoA).length, 1)
+    assert.equal(hits[0].content.includes('<ADDITIONAL_METADATA>'), false)
   })
 })
 
@@ -408,5 +446,85 @@ describe('ZCode v4 LLM background extractor', () => {
     assert.equal(getMemory(repoA, 'node-version')?.description, 'Upgraded to Node 20 LTS')
     assert.equal(getMemory(repoA, 'use-jest'), null)
     assert.equal(getMemory(repoA, 'leaked-token'), null)
+  })
+})
+
+describe('Sidecar Host validation and fail-closed token auth', () => {
+  async function invokeSidecar({ method = 'GET', url = '/', headers = {}, token = '' }) {
+    let status = 0
+    let resHeaders = {}
+    let body = ''
+    const req = { method, url, headers }
+    const res = {
+      writeHead(code, h) {
+        status = code
+        resHeaders = h || {}
+      },
+      end(chunk) {
+        body = String(chunk || '')
+      },
+    }
+    await handleSidecarRequest(req, res, { token, preloadJs: '// preload' })
+    return { status, headers: resHeaders, body }
+  }
+
+  it('rejects non-loopback Host headers with 403', async () => {
+    const r1 = await invokeSidecar({
+      url: '/?token=secret-tok',
+      headers: { host: 'evil.example.com:63046' },
+      token: 'secret-tok',
+    })
+    assert.equal(r1.status, 403)
+
+    const r2 = await invokeSidecar({
+      url: '/api/settings',
+      headers: {},
+      token: 'secret-tok',
+    })
+    assert.equal(r2.status, 403)
+  })
+
+  it('fails closed (401) when token is missing, omitted, or wrong, and never leaks token in HTML', async () => {
+    // 1. Server configured without token -> fail-closed 401
+    const noServerTok = await invokeSidecar({
+      url: '/',
+      headers: { host: '127.0.0.1:63046' },
+      token: '',
+    })
+    assert.equal(noServerTok.status, 401)
+
+    // 2. Request to / without token -> 401
+    const noReqTok = await invokeSidecar({
+      url: '/',
+      headers: { host: '127.0.0.1:63046' },
+      token: 'super-secret-ui-token',
+    })
+    assert.equal(noReqTok.status, 401)
+
+    // 3. Request to / with valid ?token= -> 200, sets HttpOnly cookie, HTML never contains token
+    const okRoot = await invokeSidecar({
+      url: '/?token=super-secret-ui-token',
+      headers: { host: '127.0.0.1:63046' },
+      token: 'super-secret-ui-token',
+    })
+    assert.equal(okRoot.status, 200)
+    assert.equal(okRoot.body.includes('super-secret-ui-token'), false)
+    assert.match(String(okRoot.headers['Set-Cookie'] || ''), /zmemory_token=super-secret-ui-token; HttpOnly; SameSite=Strict/)
+
+    // 4. Subsequent /api/settings using HttpOnly cookie -> 200
+    const okApiCookie = await invokeSidecar({
+      url: '/api/settings',
+      headers: { host: 'localhost:63046', cookie: 'zmemory_token=super-secret-ui-token' },
+      token: 'super-secret-ui-token',
+    })
+    assert.equal(okApiCookie.status, 200)
+
+    // 5. Wrong token -> 401
+    const badTok = await invokeSidecar({
+      url: '/api/settings',
+      headers: { host: '127.0.0.1:63046', 'x-sidecar-token': 'wrong-token' },
+      token: 'super-secret-ui-token',
+    })
+    assert.equal(badTok.status, 401)
   })
 })

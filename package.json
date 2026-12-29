@@ -1,6 +1,6 @@
 {
   "name": "agy-powertools-mods-zmemory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "ZCode-style fine-grained local Markdown project memory plugin for Antigravity, compatible with Agy Powertools companion plugin guidelines.",
