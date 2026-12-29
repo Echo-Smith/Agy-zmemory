@@ -252,6 +252,33 @@ describe('Antigravity lifecycle hooks (SessionStart, PreInvocation, Stop)', () =
     assert.deepEqual(out, {})
     assert.equal(searchMemories(repoA, { query: 'vitest' }).length, 1)
   })
+  // 回归测试：验证 Antigravity 真实 transcript.jsonl 格式（无 role 字段）：
+  // USER_INPUT 需映射为 user 并剥离 <USER_REQUEST> 标签，同时跳过 GENERIC 工具输出。
+  it('parses real Antigravity transcript.jsonl entries (USER_INPUT / PLANNER_RESPONSE / GENERIC)', () => {
+    const artifactDir = join(tempRoot, 'artifacts-conv-real')
+    const transcript = join(tempRoot, 'transcript-real.jsonl')
+    const lines = [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        content:
+          '<USER_REQUEST>\n记住：这个项目统一使用 biome 格式化\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-29T22:00:00+08:00.\n</ADDITIONAL_METADATA>',
+      },
+      { step_index: 1, type: 'GENERIC', content: 'noisy tool output should be ignored' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', content: '好的，已了解。' },
+    ]
+    writeFileSync(transcript, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, 'utf8')
+
+    const out = processHookEvent('Stop', {
+      cwd: repoA,
+      artifactDirectoryPath: artifactDir,
+      transcriptPath: transcript,
+      terminationReason: 'NO_TOOL_CALL',
+    })
+    assert.deepEqual(out, {})
+    assert.equal(searchMemories(repoA, { query: 'biome' }).length, 1)
+  })
+  
 })
 
 describe('MCP server & manifest compliance', () => {
