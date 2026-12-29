@@ -1,0 +1,15 @@
+{
+  "name": "agy-powertools-mods-zmemory",
+  "displayName": "ZMemory for Antigravity",
+  "version": "0.1.0",
+  "author": "Echo-Smith",
+  "homepage": "https://github.com/Echo-Smith/Agy-zmemory",
+  "repository": "https://github.com/Echo-Smith/Agy-zmemory",
+  "description": "ZCode-style fine-grained project memory plugin (MEMORY.md index + 4-type atomic Markdown facts, background extraction, compaction-aware delta injection, and Sidecar UI) — standalone and compatible with Agy Powertools.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Show my current project's ZMemory index and budget usage",
+    "Remember that this project uses pnpm and Conventional Commits",
+    "Consolidate and audit my project ZMemory files"
+  ]
+}

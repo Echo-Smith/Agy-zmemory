@@ -1,0 +1,15 @@
+{
+  "name": "agy-powertools-mods-zmemory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ZCode-style fine-grained local Markdown project memory plugin for Antigravity, compatible with Agy Powertools companion plugin guidelines.",
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check lib/paths.mjs && node --check lib/settings.mjs && node --check lib/frontmatter.mjs && node --check lib/store.mjs && node --check lib/extractor.mjs && node --check lib/llm-extractor.mjs && node --check scripts/mcp-server.mjs && node --check scripts/hook-runner.mjs && node --check scripts/extract-worker.mjs && node --check sidecars/zmemory/main.mjs"
+  }
+}
