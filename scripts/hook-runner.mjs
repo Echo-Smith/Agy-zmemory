@@ -114,6 +114,32 @@ function extractText(val) {
 /**
  * Incrementally reads complete JSONL lines from transcriptPath starting at fromOffset.
  */
+// Antigravity 真实落盘的 USER_INPUT 正文会用 <USER_REQUEST>...</USER_REQUEST> 包裹用户输入，
+// 后方紧跟 <ADDITIONAL_METADATA>（当前时间、设置变更等附加信息）。
+const USER_REQUEST_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i
+
+/**
+ * 将 Antigravity transcript.jsonl 中的 type 字段（USER_INPUT / PLANNER_RESPONSE）
+ * 规范化为 extractor.mjs 和 llm-extractor.mjs 期望的标准 role（user / assistant）。
+ * 对于非对话记录（如 GENERIC 工具输出）返回空字符串并跳过，
+ * 避免大量工具输出占满后台 LLM 提取的 MAX_MESSAGES_FOR_LLM 窗口。
+ */
+function normalizeTranscriptRole(raw) {
+  const r = String(raw || '').toLowerCase()
+  if (r === 'user' || r === 'human' || r === 'user_input') return 'user'
+  if (r === 'assistant' || r === 'model' || r === 'planner_response') return 'assistant'
+  return ''
+}
+
+/**
+ * 提取 <USER_REQUEST>...</USER_REQUEST> 中的实际用户输入正文，
+ * 去除尾部 <ADDITIONAL_METADATA> 噪声，避免干扰正则或 LLM 记忆提取。
+ */
+function unwrapUserRequest(text) {
+  const m = String(text || '').match(USER_REQUEST_RE)
+  return m ? m[1].trim() : String(text || '').trim()
+}
+
 export function extractTranscriptMessages(transcriptPath, fromOffset = 0) {
   if (!transcriptPath || !existsSync(transcriptPath)) {
     return { messages: [], nextOffset: fromOffset }
@@ -149,12 +175,16 @@ export function extractTranscriptMessages(transcriptPath, fromOffset = 0) {
         continue
       }
       if (!entry || typeof entry !== 'object') continue
-      const role = String(entry.role || entry.type || '').toLowerCase()
-      const content = extractText(
+           // 统一将 Antigravity 的 type（USER_INPUT / PLANNER_RESPONSE）映射为 user / assistant，并过滤 GENERIC 工具输出
+      const role = normalizeTranscriptRole(entry.role || entry.type)
+      if (!role) continue
+      let content = extractText(
         entry.content ?? entry.text ?? entry.message ?? entry.userInput ?? entry.response,
       )
       if (!content) continue
-      if (content.startsWith('[External ZMemory Index')) continue
+      // 剥离真实 USER_INPUT 中的 <USER_REQUEST> 标签及尾部 <ADDITIONAL_METADATA>
+      if (role === 'user') content = unwrapUserRequest(content)
+      if (!content || content.startsWith('[External ZMemory Index')) continue
       messages.push({ role, content })
     }
 
